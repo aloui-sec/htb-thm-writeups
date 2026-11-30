@@ -1,4 +1,4 @@
-# Broken Access Control — Four Labs, One Class of Bug
+# Broken Access Control — Nine Labs, One Class of Bug
 
 **Platform:** PortSwigger Web Security Academy · **Date:** November 2026
 **Author:** [Jbali Aloui](https://github.com/aloui-sec)
