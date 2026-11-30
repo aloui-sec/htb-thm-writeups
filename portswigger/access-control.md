@@ -1,13 +1,14 @@
-# Broken Access Control — Nine Labs, One Class of Bug
+# Broken Access Control — Twelve Labs, One Class of Bug
 
 **Platform:** PortSwigger Web Security Academy · **Date:** November 2026
 **Author:** [Jbali Aloui](https://github.com/aloui-sec)
 
 > Broken Access Control is the #1 entry in the OWASP Top 10 and the most frequently
 > accepted class in bug bounty programs. It is also the one that requires the least
-> tooling and the most attention. These nine labs cover vertical escalation, exposure
-> in the frontend, client-controlled state, mass assignment, and both predictable and
-> unpredictable forms of horizontal escalation (IDOR).
+> tooling and the most attention. These twelve labs cover vertical escalation,
+> exposure in the frontend, client-controlled state, mass assignment, both predictable
+> and unpredictable forms of horizontal escalation (IDOR), and three ways a correctly
+> placed access-control check is still circumvented.
 
 ---
 
@@ -275,7 +276,80 @@ nothing and regularly pays.
 
 ---
 
-## 9. Findings
+## 9. Labs 10–12 — the check exists, and it is bypassed
+
+The first nine labs are missing checks. These three have the check — in the wrong
+place, or in the wrong layer. They are harder to spot in code review and far more
+common in production.
+
+### 9.1 Path-based controls can be circumvented with a header
+
+`/admin` returned `403 Forbidden` from the front end. Sending:
+
+```http
+GET / HTTP/2
+X-Original-URL: /admin
+```
+
+returned `200` with the full admin interface. The front-end proxy authorises based on
+the request path it sees; the application framework honours `X-Original-URL` and
+internally rewrites the path to `/admin`. Two layers, two different ideas of "the
+path".
+
+Deleting a user required the query string on the visible URL, because the front end
+blocks a query on a protected path:
+
+```http
+GET /?username=carlos HTTP/2
+X-Original-URL: /admin/delete
+```
+
+**Fix:** strip routing headers (`X-Original-URL`, `X-Rewrite-URL`,
+`X-Forwarded-Prefix`) at the edge, and enforce authorisation in the application, not
+only at the proxy.
+
+### 9.2 Method-based controls can be circumvented
+
+`POST /admin-roles` was protected. `GET /admin-roles?username=wiener&action=upgrade`
+was not — it answered:
+
+```
+Missing parameter 'username'
+```
+
+That response is the giveaway: the endpoint executed and simply wanted more input. The
+authorisation check was attached to the `POST` handler only, and the router accepted the
+same route under `GET`.
+
+**Fix:** authorise at the route/controller level, not inside one HTTP method's handler.
+Then test every method against every protected route — Burp's *Change request method*
+does it in one click.
+
+### 9.3 Multi-step workflows with one unprotected step
+
+Upgrading a user is two requests:
+
+```http
+POST /admin-roles      username=carlos&action=upgrade              -> confirmation page
+POST /admin-roles      username=carlos&action=upgrade&confirmed=true   -> executes
+```
+
+Only the first step checked authorisation. The second executes the change — and it can
+be called directly, skipping step one entirely. Replayed with `username=wiener` from a
+non-admin session, it promotes the attacker.
+
+(A practical note: after logging out of the admin account, the replayed request
+returned `401` because the session it carried had been invalidated on logout. Sessions
+are per-login state; a saved request is dead the moment the session ends. Always capture
+a fresh request after switching accounts.)
+
+**Fix:** authorise every step of a workflow independently. The server must not assume a
+request is legitimate because it looks like step 2 — steps can be called out of order,
+twice, or not at all.
+
+---
+
+## 10. Findings
 
 | # | Finding | Severity |
 |---|---------|----------|
@@ -290,10 +364,13 @@ nothing and regularly pays.
 | 9 | IDOR response body leaked in a `302 Found` — API key disclosed despite the redirect | High |
 | 10 | IDOR on `/my-account?id=` discloses another user's **plaintext password** in the HTML | Critical |
 | 11 | IDOR on `/download-transcript/<n>.txt` — sequential identifiers expose other users' chat transcripts and credentials | Critical |
+| 12 | Path-based access control bypassed with `X-Original-URL` — proxy and application disagree on the effective path | Critical |
+| 13 | Method-based access control bypassed — `POST` protected, `GET` on the same route unprotected | Critical |
+| 14 | Multi-step workflow with one unprotected step — the executing request can be replayed directly | High |
 
 ---
 
-## 10. Remediation
+## 11. Remediation
 
 1. **Deny by default.** Every endpoint, controller and API route requires an explicit
    authorisation check; absence of a check must fail closed.
@@ -318,7 +395,7 @@ nothing and regularly pays.
 
 ---
 
-## 11. A repeatable access-control checklist
+## 12. A repeatable access-control checklist
 
 For each request that touches an object or a privileged function:
 
@@ -336,7 +413,7 @@ button, the underlying API accepts the request anyway.
 
 ---
 
-## 12. Lessons
+## 13. Lessons
 
 1. **Access control is the cheapest class of bug to find and the most expensive to
    miss.** No tools required — only the habit of asking "whose object is this?".
@@ -361,10 +438,18 @@ button, the underlying API accepts the request anyway.
     address bar hides the response body. Burp is the source of truth.
 12. **Try the neighbours.** `±1` on any numeric identifier is the cheapest test in this
     entire class of bugs.
+13. **Try every HTTP method on every protected route.** `GET`, `POST`, `PUT`, `PATCH`,
+    `DELETE`, `HEAD`, `OPTIONS` — the check is often bound to one of them.
+14. **Look for routing headers.** If the proxy and the app disagree about which path
+    they are handling, the proxy is not in the request path you think it is.
+15. **Attack the workflow, not just the endpoint.** The step that performs the action
+    can be called directly, twice, or out of order.
+16. **A saved request dies with its session.** Re-capture after every login change —
+    `401` on a replay usually means stale state, not a broken exploit.
 
 ---
 
-## 13. References
+## 14. References
 
 - PortSwigger — [Access control vulnerabilities](https://portswigger.net/web-security/access-control)
 - OWASP Top 10 (2021) — A01: Broken Access Control
