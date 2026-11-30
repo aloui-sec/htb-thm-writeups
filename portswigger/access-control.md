@@ -5,8 +5,9 @@
 
 > Broken Access Control is the #1 entry in the OWASP Top 10 and the most frequently
 > accepted class in bug bounty programs. It is also the one that requires the least
-> tooling and the most attention. These four labs cover vertical escalation, exposure
-> in the frontend, client-controlled state, and horizontal escalation (IDOR).
+> tooling and the most attention. These nine labs cover vertical escalation, exposure
+> in the frontend, client-controlled state, mass assignment, and both predictable and
+> unpredictable forms of horizontal escalation (IDOR).
 
 ---
 
@@ -148,7 +149,133 @@ asked **for every object, on every request**.
 
 ---
 
-## 6. Findings
+## 6. Lab 5 — Mass assignment: the role arrives in the JSON body
+
+The profile update is a JSON POST:
+
+```http
+POST /my-account/change-email
+{"email":"7ama@normal-user.net"}
+```
+
+The response hands back the whole user object — including the field the UI never
+shows:
+
+```json
+{
+  "username": "wiener",
+  "email": "7ama@normal-user.net",
+  "apikey": "...",
+  "roleid": 1
+}
+```
+
+`roleid` appears in the response but not in the form. That is the invitation. Adding it
+to the request:
+
+```json
+{"email":"test2@normal-user.net","roleid":2}
+```
+
+The account is now an administrator. `/admin` opens and the delete action works.
+
+Two mistakes on the way, both instructive:
+
+- Resubmitting **the same email** returned `500`. The application rejects a duplicate
+  address regardless of the role field. Changing one variable at a time (email first,
+  then the payload field) separates the two causes.
+- A JSON object with a **duplicate key** also produced inconsistent behaviour. Clean
+  payloads, one field at a time.
+
+**Why it works:** the server almost certainly does
+`for k, v in body.items(): user[k] = v`, or binds the JSON straight onto the model. Any
+field the developer did not think about becomes settable by the client.
+
+**Fix:** accept an explicit allowlist of fields. `roleid` must never be assignable
+through a user-facing endpoint, whatever the payload contains.
+
+---
+
+## 7. Labs 6–8 — IDOR with identifiers that are not enumerable
+
+Three variations show that unguessable identifiers do not fix IDOR — they only change
+where the identifier comes from.
+
+### 7.1 Unpredictable user IDs
+
+`/my-account?id=` now takes a GUID, so it cannot be guessed. It can be **found**:
+
+```
+https://<lab>/blogs?userId=3f7a9b2c-1d4e-...
+```
+
+Every blog post links to its author through a `userId` parameter. That identifier is
+the same identifier the account endpoint accepts. Reading a post written by `carlos`
+discloses his GUID, and `/my-account?id=<carlos-guid>` returns his account and API key.
+
+**Lesson:** a GUID is only as secret as its least careful use. Any place the application
+exposes an object identifier — links, comments, APIs, emails, JSON — is a source of
+identifiers for every *other* endpoint.
+
+### 7.2 Data leakage in a redirect
+
+Changing `id=carlos` returned `302 Found` to the login page. The browser showed a login
+form. The response body, however, contained the full account page:
+
+```
+HTTP/1.1 302 Found
+Location: /login
+...
+Your API Key is: Qcqnfkwo9ArYexIxbVeu1HO9zWhJ8mvr
+```
+
+The server built the page, decided the requester was not authorised, and then
+*redirected* — without discarding the body it had already generated. In Burp the
+response is visible in full.
+
+**Lesson:** a status code is not a boundary. `302`, `403` and `404` responses can all
+carry data. Always read the body, not just the status line.
+
+### 7.3 Password disclosure in the HTML
+
+Opening `/my-account?id=administrator` as `wiener` rendered the administrator's account
+page, including the change-password form with the current password pre-filled:
+
+```html
+<input required type="password" name=password value='2z4373qmgqdtfimvblp5' />
+```
+
+That value authenticated the administrator account. (A browser password manager
+autofilled a stale saved password on the first attempt and returned *Invalid username
+or password* — the credential was correct; the browser was wrong. Manual entry, or a
+Repeater request, is the deterministic route.)
+
+**Lesson:** anything placed in HTML reaches the client. Sensitive values must never be
+rendered into a form field "for convenience".
+
+---
+
+## 8. Lab 9 — Classic IDOR on a numeric filename
+
+```
+/download-transcript/2.txt     <- my chat transcript
+/download-transcript/1.txt     <- someone else's
+```
+
+A live-chat feature exposes each transcript as a numbered file. Incrementing the
+number returned `carlos`'s transcript, which contained his password in plain text. That
+password authenticated his account.
+
+No GUID, no encoding, no obfuscation — a sequential integer and a missing ownership
+check. This is the shape most IDOR bounties take: invoices, receipts, support tickets,
+exported reports.
+
+**Lesson:** any number in a URL is a prompt to try its neighbours. `0`, `1`, `±1` costs
+nothing and regularly pays.
+
+---
+
+## 9. Findings
 
 | # | Finding | Severity |
 |---|---------|----------|
@@ -158,10 +285,15 @@ asked **for every object, on every request**.
 | 4 | Administrator role read from a client-controlled cookie — privilege escalation to admin | Critical |
 | 5 | IDOR on `/my-account?id=` — any user can read another user's account data and API key | Critical |
 | 6 | Authorisation enforced only in the UI, never server-side (labs 2 and 3) | Critical |
+| 7 | Mass assignment on `POST /my-account/change-email` — `roleid` accepted from the client, privilege escalation to admin | Critical |
+| 8 | Unpredictable user IDs are disclosed through the `userId` parameter of blog author links | Medium |
+| 9 | IDOR response body leaked in a `302 Found` — API key disclosed despite the redirect | High |
+| 10 | IDOR on `/my-account?id=` discloses another user's **plaintext password** in the HTML | Critical |
+| 11 | IDOR on `/download-transcript/<n>.txt` — sequential identifiers expose other users' chat transcripts and credentials | Critical |
 
 ---
 
-## 7. Remediation
+## 10. Remediation
 
 1. **Deny by default.** Every endpoint, controller and API route requires an explicit
    authorisation check; absence of a check must fail closed.
@@ -186,7 +318,7 @@ asked **for every object, on every request**.
 
 ---
 
-## 8. A repeatable access-control checklist
+## 11. A repeatable access-control checklist
 
 For each request that touches an object or a privileged function:
 
@@ -204,7 +336,7 @@ button, the underlying API accepts the request anyway.
 
 ---
 
-## 9. Lessons
+## 12. Lessons
 
 1. **Access control is the cheapest class of bug to find and the most expensive to
    miss.** No tools required — only the habit of asking "whose object is this?".
@@ -219,10 +351,20 @@ button, the underlying API accepts the request anyway.
 7. **Read Burp's match rules carefully.** A literal match on a header fragment fails
    silently; a regex on the full line works. Silent tooling failures look like
    application behaviour.
+8. **Mass assignment is a request-shape bug.** If the response object shows a field
+   the form does not, try sending that field back.
+9. **A GUID is not a secret — it is an identifier.** Wherever it appears, it can be
+   reused against a different endpoint.
+10. **`302`, `403` and `404` can all carry data.** Read the body, never the status line
+    alone.
+11. **Browsers lie in both directions.** Autofill submits stale credentials, and the
+    address bar hides the response body. Burp is the source of truth.
+12. **Try the neighbours.** `±1` on any numeric identifier is the cheapest test in this
+    entire class of bugs.
 
 ---
 
-## 10. References
+## 13. References
 
 - PortSwigger — [Access control vulnerabilities](https://portswigger.net/web-security/access-control)
 - OWASP Top 10 (2021) — A01: Broken Access Control
