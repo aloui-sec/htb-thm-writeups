@@ -20,6 +20,7 @@ network services, Linux privilege escalation, Windows & Active Directory.
 | 03 | 12 labs | Broken access control — escalation, mass assignment, IDOR, and 3 bypass techniques (header, method, workflow) | [link](./portswigger/access-control.md) |
 | 04 | 4 labs | Business logic — client-side price trust, missing workflow validation, state-machine auth bypass, dual-use endpoint takeover | [link](./portswigger/business-logic.md) |
 | 05 | 4 labs | SSRF — no validation, blacklist bypass by double encoding, chaining an open redirect, whitelist bypass (Expert) | [link](./portswigger/writeup-ssrf.md) |
+| 06 | 5 labs | XXE — external entities, SSRF via XXE, XInclude, SVG upload, local DTD repurposing (Expert) | [link](./portswigger/writeup-xxe.md) |
 
 ## HackTheBox — Starting Point
 *In progress — Tier 0 write-ups coming soon.*
